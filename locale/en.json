@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Chinese workday schedule",
+    "description": "Host-side statutory workday and workweek scheduler for DeepSeek Harness. Configure rules in Settings -> Chinese workday schedule to auto-advance native Automation tasks across official holidays and makeup workdays.",
+    "detail": "docs/DETAIL.en.md"
+  }
+}

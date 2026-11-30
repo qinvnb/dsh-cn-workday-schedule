@@ -1,0 +1,66 @@
+{
+  "name": "dsh-cn-workday-schedule",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "MIT",
+  "description": "Chinese statutory workday & workweek scheduler for DeepSeek Harness: automatically advances native scheduled tasks to the exact last/first day of each Chinese workweek, every statutory workday, or last workday of each month with State Council holiday and makeup-workday support.",
+  "engines": {
+    "node": ">=22"
+  },
+  "exports": {
+    ".": "./src/index.js",
+    "./client": "./src/client.js",
+    "./icon": "./assets/icon.svg",
+    "./locale/*.json": "./locale/*.json",
+    "./package.json": "./package.json"
+  },
+  "icon": "assets/icon.svg",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-plugin-manager",
+        "@deepseek-ai/dsh-client-ui-settings"
+      ]
+    }
+  },
+  "files": [
+    "src",
+    "data",
+    "assets",
+    "locale",
+    "docs",
+    "cordis.patch.yml",
+    "README.md",
+    "LICENSE"
+  ],
+  "peerDependencies": {
+    "@deepseek-ai/schemastery": "*",
+    "@deepseek-ai/dsh-tools": "*"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs"
+  },
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "dsh-plugin",
+    "schedule",
+    "china-holiday",
+    "workday",
+    "workweek"
+  ],
+  "author": "qinvnb",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/qinvnb/dsh-cn-workday-schedule.git"
+  },
+  "homepage": "https://github.com/qinvnb/dsh-cn-workday-schedule#readme",
+  "bugs": {
+    "url": "https://github.com/qinvnb/dsh-cn-workday-schedule/issues"
+  }
+}

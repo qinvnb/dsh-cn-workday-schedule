@@ -1,0 +1,4 @@
+- insert:
+    - id: cn-workday-schedule
+      name: dsh-cn-workday-schedule
+      config: {}
