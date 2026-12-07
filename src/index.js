@@ -112,11 +112,11 @@ export function apply(ctx, config) {
     });
   });
 
-  // Same-origin HTTP API routes for the Web UI panel.
-  ctx.inject(['webServer'], child => {
+  // Authenticated, same-origin HTTP routes for the Web UI panel.
+  ctx.inject(['webServer', 'connection'], child => {
     const server = child.get?.('webServer') ?? child.webServer;
     if (!server || typeof server.register !== 'function') return;
-    const handler = createHostHandler(service);
+    const handler = createHostHandler(service, () => child.get('connection'));
     child.effect(() => server.register({
       kind: 'prefix',
       path: ROUTE_PREFIX,

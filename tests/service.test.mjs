@@ -167,10 +167,11 @@ test('bind, noop when aligned, auto-advance on ended delivery (even with early j
   }
 });
 
-test('HTTP host handler serves status/preview and blocks cross-site POST', async () => {
+test('HTTP host handler authorizes reads and writes before handling requests', async () => {
   const env = createMockEnv(resolveLocalDateTimeMs('2026-11-30', '11:00'));
   try {
-    const handler = createHostHandler(env.service);
+    let connection = { requestRejection: () => undefined };
+    const handler = createHostHandler(env.service, () => connection);
 
     const callHttp = (method, url, headers = {}, body = null) =>
       new Promise(resolve => {
@@ -205,6 +206,13 @@ test('HTTP host handler serves status/preview and blocks cross-site POST', async
     assert.equal(parsedSt.ok, true);
     assert.equal(parsedSt.tasks.length, 1);
 
+    const preview = await callHttp('GET', '/dsh-cn-workday-schedule/preview');
+    assert.equal(preview.status, 200);
+
+    const sameOrigin = { 'sec-fetch-site': 'same-origin', host: 'localhost', origin: 'http://localhost' };
+    const sync = await callHttp('POST', '/dsh-cn-workday-schedule/sync', sameOrigin, {});
+    assert.equal(sync.status, 200);
+
     const blocked = await callHttp(
       'POST',
       '/dsh-cn-workday-schedule/sync',
@@ -212,6 +220,31 @@ test('HTTP host handler serves status/preview and blocks cross-site POST', async
       {},
     );
     assert.equal(blocked.status, 403);
+
+    connection = {
+      requestRejection(req) {
+        assert.equal(this, connection);
+        return req.method === 'GET' ? 401 : 403;
+      },
+    };
+    const deniedRead = await callHttp('GET', '/dsh-cn-workday-schedule/status');
+    assert.equal(deniedRead.status, 401);
+    assert.doesNotMatch(deniedRead.body, /schedule-weekly-1/);
+    const deniedWrite = await callHttp(
+      'POST',
+      '/dsh-cn-workday-schedule/settings',
+      sameOrigin,
+      { autoFetchHolidays: true },
+    );
+    assert.equal(deniedWrite.status, 403);
+    assert.equal((await env.service.getStatus()).autoFetchHolidays, false);
+
+    connection = { requestRejection() { throw new Error('connection unavailable'); } };
+    const errored = await callHttp('GET', '/dsh-cn-workday-schedule/status');
+    assert.equal(errored.status, 503);
+    connection = undefined;
+    const unavailable = await callHttp('POST', '/dsh-cn-workday-schedule/sync', sameOrigin, {});
+    assert.equal(unavailable.status, 503);
   } finally {
     env.cleanup();
   }

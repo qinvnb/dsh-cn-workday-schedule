@@ -1,6 +1,6 @@
 {
   "name": "dsh-cn-workday-schedule",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "license": "MIT",
   "description": "Chinese statutory workday & workweek scheduler for DeepSeek Harness: automatically advances native scheduled tasks to the exact last/first day of each Chinese workweek, every statutory workday, or last workday of each month with State Council holiday and makeup-workday support.",

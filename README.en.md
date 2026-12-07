@@ -74,7 +74,7 @@ Preview this occurrence with `cn_workday_schedule`.
 
 - **Native UI shows "Once"**: bound tasks use a precise one-shot `RRULE:FREQ=DAILY;COUNT=1` that the Host advances immediately after each delivery (zero idle wakeups). View the recurring rule and next 5 dates in **Settings → Chinese workday schedule**.
 - **After unbinding or disabling**: the native task retains its current one-shot `COUNT=1` rule and stops auto-advancing. Edit it in **Automation tasks** if you want a standard recurring schedule.
-- **Storage & security**: bindings are persisted as volatile plugin config via DSH's `configEditor`; fetched holiday caches live in `$DSH_HOME/plugins/dsh-cn-workday-schedule/holidays/`. All mutating HTTP endpoints enforce same-origin checks.
+- **Storage and security**. DSH's `configEditor` persists bindings as volatile plugin settings. Fetched holiday calendars are cached in `$DSH_HOME/plugins/dsh-cn-workday-schedule/holidays/`. DSH host authentication applies to all Web API requests, and write endpoints also enforce same-origin checks.
 
 ## Testing
 

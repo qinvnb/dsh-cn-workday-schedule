@@ -74,7 +74,7 @@ dsh plugin --profile web add github:qinvnb/dsh-cn-workday-schedule
 
 - **原生页面显示「仅一次」属正常现象**：插件通过将托管任务设为单次精确 `RRULE:FREQ=DAILY;COUNT=1` 并在每次投递后自动接力推进来实现中国法定周期，平时零唤醒；真正的循环托管状态可在 **设置 → 中国工作日定时** 查看。
 - **解除托管或停用插件后**：原生任务会保留当前的一次性 `COUNT=1` 触发规则且不再自动推进；如需改回常规固定循环，可在 **自动化任务** 中直接修改。
-- **配置与数据存储**：任务绑定规则通过 DSH 原生 `configEditor` 保存为插件 volatile 配置；联网拉取的年份日历保存在 `$DSH_HOME/plugins/dsh-cn-workday-schedule/holidays/`；Web UI 写操作接口均校验同源请求。
+- **配置与数据存储**：任务绑定规则通过 DSH 原生 `configEditor` 保存为插件 volatile 配置；联网拉取的年份日历保存在 `$DSH_HOME/plugins/dsh-cn-workday-schedule/holidays/`。所有 Web API 请求均由 DSH 宿主进行认证，写操作额外校验同源。
 
 ## 测试
 

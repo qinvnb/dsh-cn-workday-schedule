@@ -57,8 +57,30 @@ function readJsonBody(req) {
   });
 }
 
-export function createHostHandler(service) {
+function hostRejection(getConnection, req) {
+  try {
+    const connection = getConnection?.();
+    if (typeof connection?.requestRejection !== 'function') return 503;
+    const rejection = connection.requestRejection(req);
+    if (rejection === undefined) return;
+    if (Number.isInteger(rejection) && rejection >= 400 && rejection <= 599) return rejection;
+  } catch {
+    // The connection service must authorize every request.
+  }
+  return 503;
+}
+
+export function createHostHandler(service, getConnection) {
   return async (req, res) => {
+    const rejection = hostRejection(getConnection, req);
+    if (rejection !== undefined) {
+      const error = rejection === 503
+        ? 'DSH host authentication is unavailable.'
+        : 'Request rejected by DSH host authentication.';
+      sendJson(res, rejection, { ok: false, error });
+      return;
+    }
+
     const method = String(req?.method ?? 'GET').toUpperCase();
     const url = new URL(String(req?.url ?? '/'), 'http://localhost');
     const subPath = url.pathname.startsWith(ROUTE_PREFIX)
