@@ -49,6 +49,16 @@ dsh plugin --profile web add github:qinvnb/dsh-cn-workday-schedule
 3. 选择调度模式与触发时刻（默认 `Asia/Shanghai`），确认下方的「接下来 5 次精确触发预览」，点击 **绑定并生效**。
 4. 也可在任意对话中直接让 Agent 调用 `cn_workday_schedule` 工具完成查询、预览、绑定或解绑。
 
+### 示例：调休周的周报
+
+把周报任务绑定到 **每个工作周最后一天**（`workweek_last_day`），时间设为 **19:00（Asia/Shanghai）**。以 2026 年国庆节后的工作周为例，该周为 **10 月 8 日（周四）至 10 月 10 日（周六补班）**。预览会把这周的周报排到 **10 月 10 日 19:00**。简单的每周五 Cron 会在 10 月 9 日触发。
+
+用 `cn_workday_schedule` 查看这天的预览：
+
+```json
+{"action":"preview","mode":"workweek_last_day","time":"19:00","time_zone":"Asia/Shanghai","date":"2026-10-08","count":1}
+```
+
 ### `cn_workday_schedule` 工具操作一览
 
 | `action` | 说明 | 主要参数 |

@@ -49,6 +49,16 @@ Open **Settings → Plugins → Add plugin** in DeepSeek Harness and enter `gith
 3. Pick a scheduling mode and local clock time (default `Asia/Shanghai`), review the next 5 trigger dates preview, and click **Bind & activate**.
 4. You can also ask the agent to call `cn_workday_schedule` directly to inspect status, preview upcoming dates, bind/unbind tasks, or refresh holiday data.
 
+### Example: Weekly Report During a Make-Up Workweek
+
+Bind a weekly report to **Last day of each workweek** (`workweek_last_day`) at **19:00 (Asia/Shanghai)**. After China's 2026 National Day holiday, the workweek runs from **Thursday, October 8 through Saturday, October 10**, a make-up workday. The preview schedules the report for **October 10 at 19:00**. A fixed Friday Cron would run it on October 9.
+
+Preview this occurrence with `cn_workday_schedule`.
+
+```json
+{"action":"preview","mode":"workweek_last_day","time":"19:00","time_zone":"Asia/Shanghai","date":"2026-10-08","count":1}
+```
+
 ### `cn_workday_schedule` Tool Actions
 
 | `action` | Description | Key Parameters |
