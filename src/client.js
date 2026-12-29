@@ -3,7 +3,7 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react');
     const h = React.createElement;
-    const { useCallback, useEffect, useMemo, useState } = React;
+    const { useCallback, useEffect, useMemo, useRef, useState } = React;
 
     const API_BASE = '/dsh-cn-workday-schedule';
     const SECTION_ID = 'cn-workday-schedule';
@@ -324,6 +324,12 @@ window.__ModuleLoader__.load({
   flex-direction: column;
   gap: 12px;
 }
+fieldset.cnws-task-list {
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  border: 0;
+}
 .cnws-task-head {
   display: flex;
   flex-wrap: wrap;
@@ -508,18 +514,26 @@ window.__ModuleLoader__.load({
       return data;
     }
 
+    const formatters = new Map();
     function formatLocalTime(iso, timeZone, lang, notSetText) {
       if (!iso) return notSetText;
       try {
-        return new Intl.DateTimeFormat(lang === 'en' ? 'en-US' : 'zh-CN', {
-          timeZone: timeZone || DEFAULT_TZ,
-          year: 'numeric',
-          month: '2-digit',
-          day: '2-digit',
-          hour: '2-digit',
-          minute: '2-digit',
-          hourCycle: 'h23',
-        }).format(new Date(iso));
+        const key = `${lang}:${timeZone || DEFAULT_TZ}`;
+        let formatter = formatters.get(key);
+        if (!formatter) {
+          formatter = new Intl.DateTimeFormat(lang === 'en' ? 'en-US' : 'zh-CN', {
+            timeZone: timeZone || DEFAULT_TZ,
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+            hourCycle: 'h23',
+          });
+          if (formatters.size >= 32) formatters.delete(formatters.keys().next().value);
+          formatters.set(key, formatter);
+        }
+        return formatter.format(new Date(iso));
       } catch {
         return iso;
       }
@@ -534,7 +548,87 @@ window.__ModuleLoader__.load({
       return raw.startsWith('en') ? 'en' : 'zh';
     }
 
-    function TaskCard({ task, lang, dict, pendingAction, cardNotice, onBind, onUnbind }) {
+    // Compare only what the card displays. The host may update timestamps on
+    // each reconciliation even when the rule and all five dates are identical.
+    function sameCard(a, b) {
+      if (!a || a.title !== b.title || a.status !== b.status || a.scheduledAt !== b.scheduledAt
+        || a.binding?.mode !== b.binding?.mode || a.binding?.time !== b.binding?.time
+        || a.binding?.timeZone !== b.binding?.timeZone || a.binding?.enabled !== b.binding?.enabled
+        || a.lastSync?.action !== b.lastSync?.action || a.lastSync?.error !== b.lastSync?.error
+        || a.lastSync?.reason !== b.lastSync?.reason || a.upcoming.length !== b.upcoming.length) return false;
+      return a.upcoming.every((day, i) => {
+        const next = b.upcoming[i];
+        return day.date === next.date && day.time === next.time && day.weekday === next.weekday
+          && day.weekdayZh === next.weekdayZh && day.annotation === next.annotation
+          && day.workweek?.start === next.workweek?.start && day.workweek?.end === next.workweek?.end;
+      });
+    }
+
+    function taskRows(previous, tasks, previews) {
+      const byId = new Map(previous?.map(task => [task.id, task]));
+      const rows = (tasks ?? []).map(task => {
+        // Older hosts include the occurrences on each task.
+        const upcoming = previews?.[task.previewIndex] ?? task.upcoming ?? [];
+        const next = { ...task, upcoming };
+        const old = byId.get(task.id);
+        return sameCard(old, next) ? old : next;
+      });
+      return previous?.length === rows.length && rows.every((row, i) => previous[i] === row) ? previous : rows;
+    }
+
+    // One debounce timer and one in-flight request per distinct visible draft.
+    // Only subscribed cards need a refresh when the host clock or calendar changes.
+    function createDraftPreviews() {
+      const groups = new Map();
+      let version;
+      function request(query, group) {
+        const controller = new AbortController();
+        const { signal } = controller;
+        const timer = setTimeout(async () => {
+          let result;
+          try {
+            const data = await apiFetch(`/preview?${query}&view=panel`, { signal });
+            result = { items: data.occurrences };
+          } catch (err) {
+            result = { error: err.message };
+          }
+          if (signal.aborted) return;
+          group.cancel = null;
+          for (const notify of group.listeners) notify(result);
+        }, 150);
+        group.cancel = () => { clearTimeout(timer); controller.abort(); };
+      }
+      return {
+        watch(query, notify) {
+          let group = groups.get(query);
+          if (!group) {
+            group = { listeners: new Set(), cancel: null };
+            groups.set(query, group);
+          }
+          group.listeners.add(notify);
+          notify(null);
+          if (!group.cancel) request(query, group);
+          return () => {
+            group.listeners.delete(notify);
+            if (!group.listeners.size) {
+              group.cancel?.();
+              groups.delete(query);
+            }
+          };
+        },
+        refresh(next, force) {
+          if (!force && version === next) return;
+          version = next;
+          for (const [query, group] of groups) {
+            group.cancel?.();
+            for (const notify of group.listeners) notify(null);
+            request(query, group);
+          }
+        },
+      };
+    }
+
+    const TaskCard = React.memo(function TaskCard({ task, lang, dict, pendingAction, cardNotice, onBind, onUnbind, drafts }) {
       const bound = Boolean(task.binding);
       const effectiveTz = task.binding?.timeZone ?? DEFAULT_TZ;
       const [expanded, setExpanded] = useState(bound);
@@ -543,9 +637,7 @@ window.__ModuleLoader__.load({
       const [enabled, setEnabled] = useState(task.binding?.enabled ?? true);
       const [confirmingUnbind, setConfirmingUnbind] = useState(false);
       const [validationError, setValidationError] = useState(null);
-      const [previewList, setPreviewList] = useState(task.upcoming ?? []);
-      const [previewLoading, setPreviewLoading] = useState(false);
-      const [previewError, setPreviewError] = useState(null);
+      const [draftPreview, setDraftPreview] = useState(null);
       const [previewNonce, setPreviewNonce] = useState(0);
 
       useEffect(() => {
@@ -561,31 +653,25 @@ window.__ModuleLoader__.load({
         setValidationError(null);
       }, [task.binding?.mode, task.binding?.time, task.binding?.enabled, bound]);
 
-      const validTime = /^\d{2}:\d{2}$/.test(time);
+      const validTime = /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time);
+
+      // A status response already contains five occurrences per saved rule.
+      // Read them directly so a holiday refresh replaces existing previews.
+      const saved = bound && mode === task.binding.mode && time === task.binding.time && task.upcoming?.length
+        ? task.upcoming : null;
+      const query = expanded && validTime && !saved
+        ? new URLSearchParams({ mode, time, timeZone: effectiveTz, count: '5' }).toString() : null;
+      const draft = query && draftPreview?.query === query && draftPreview.nonce === previewNonce ? draftPreview : null;
+      const previewList = saved ?? draft?.items ?? [];
+      const previewError = draft?.error;
+      const previewLoading = Boolean(query && !draft);
 
       useEffect(() => {
-        if (!expanded || !validTime) return;
-        let cancelled = false;
-        setPreviewLoading(true);
-        setPreviewError(null);
-        const qs = new URLSearchParams({ mode, time, timeZone: effectiveTz, count: '5' });
-        apiFetch(`/preview?${qs.toString()}`)
-          .then(data => {
-            if (!cancelled) {
-              setPreviewList(data.occurrences ?? []);
-              setPreviewLoading(false);
-            }
-          })
-          .catch(err => {
-            if (!cancelled) {
-              setPreviewError(err.message);
-              setPreviewLoading(false);
-            }
-          });
-        return () => {
-          cancelled = true;
-        };
-      }, [expanded, mode, time, validTime, effectiveTz, previewNonce]);
+        if (!query) return;
+        return drafts.watch(query, result => {
+          setDraftPreview(result && { query, nonce: previewNonce, ...result });
+        });
+      }, [query, previewNonce, drafts]);
 
       const busy = pendingAction !== null;
       const savingThis = pendingAction === `bind:${task.id}`;
@@ -881,7 +967,7 @@ window.__ModuleLoader__.load({
             )
           : null,
       );
-    }
+    });
 
     function WorkdaySchedulePanel({ subscribeScheduleChanged, getLocaleService, view }) {
       const lang = detectLang(getLocaleService?.());
@@ -891,27 +977,54 @@ window.__ModuleLoader__.load({
       const [pendingAction, setPendingAction] = useState(null);
       const [notice, setNotice] = useState(null);
       const [taskNotices, setTaskNotices] = useState({});
+      const statusRequest = useRef(null);
+      const refreshTimer = useRef(null);
+      const mounted = useRef(false);
+      const drafts = useMemo(createDraftPreviews, []);
 
-      const load = useCallback(async () => {
+      const load = useCallback(async (refreshHolidays = false, waitForCalendar = false) => {
+        if (!mounted.current) return;
+        clearTimeout(refreshTimer.current);
+        statusRequest.current?.abort();
+        const controller = new AbortController();
+        statusRequest.current = controller;
+        const { signal } = controller;
+        let followUp = false;
         try {
-          const data = await apiFetch('/status');
-          setStatus(data);
+          const query = waitForCalendar ? '&waitForCalendar=1' : '';
+          const data = await apiFetch('/status?view=panel' + query, { signal });
+          if (signal.aborted) return;
+          followUp = data.calendarPending && !waitForCalendar;
+          // Legacy responses have no host-provided calendar/clock version.
+          drafts.refresh(data.previewVersion ?? Math.floor(Date.now() / 60000), refreshHolidays);
+          const { previews, tasks, ...rest } = data;
+          setStatus(previous => ({ ...rest, tasks: taskRows(previous?.tasks, tasks, previews) }));
         } catch (err) {
-          setNotice({ error: true, text: dict.loadErr(err.message) });
+          if (!signal.aborted) setNotice({ error: true, text: dict.loadErr(err.message) });
         } finally {
-          setLoading(false);
+          if (!signal.aborted) {
+            statusRequest.current = null;
+            setLoading(false);
+          }
         }
-      }, [dict]);
+        // Show the first snapshot immediately. A prefetch may update dates
+        // without a schedule edit, so request one fresh snapshot on completion.
+        if (followUp && !signal.aborted) void load(false, true);
+      }, [dict, drafts]);
 
       useEffect(() => {
+        mounted.current = true;
         load();
-      }, [load]);
-
-      useEffect(() => {
-        if (typeof subscribeScheduleChanged !== 'function') return undefined;
-        return subscribeScheduleChanged(() => {
-          load();
+        const unsubscribe = subscribeScheduleChanged?.(() => {
+          clearTimeout(refreshTimer.current);
+          refreshTimer.current = setTimeout(load, 200);
         });
+        return () => {
+          mounted.current = false;
+          unsubscribe?.();
+          clearTimeout(refreshTimer.current);
+          statusRequest.current?.abort();
+        };
       }, [subscribeScheduleChanged, load]);
 
       const runGlobalAction = useCallback(async (actionKey, fn, formatSuccess) => {
@@ -919,7 +1032,7 @@ window.__ModuleLoader__.load({
         setNotice(null);
         try {
           const result = await fn();
-          await load();
+          await load(actionKey === 'refresh');
           const msg = typeof formatSuccess === 'function' ? formatSuccess(result) : formatSuccess;
           setNotice(typeof msg === 'object' && msg !== null ? msg : { error: false, text: msg });
         } catch (err) {
@@ -1051,6 +1164,18 @@ window.__ModuleLoader__.load({
         return list.sort((a, b) => rank(a) - rank(b));
       }, [status?.tasks]);
 
+      const cards = useMemo(() => sortedTasks.map(task => h(TaskCard, {
+        key: task.id,
+        task,
+        lang,
+        dict,
+        drafts,
+        pendingAction: pendingAction === `bind:${task.id}` || pendingAction === `unbind:${task.id}` ? pendingAction : null,
+        cardNotice: taskNotices[task.id] ?? null,
+        onBind: handleBind,
+        onUnbind: handleUnbind,
+      })), [sortedTasks, lang, dict, drafts, pendingAction, taskNotices, handleBind, handleUnbind]);
+
       const dayKindText = useMemo(
         () => dict.dayKind[summary?.todayInfo?.kind] ?? dict.dayKind.normal_workday,
         [summary?.todayInfo?.kind, dict],
@@ -1151,20 +1276,9 @@ window.__ModuleLoader__.load({
           : sortedTasks.length === 0
             ? h('div', { className: 'cnws-card' }, dict.emptyTasks)
             : h(
-                'div',
-                { className: 'cnws-task-list' },
-                ...sortedTasks.map(task =>
-                  h(TaskCard, {
-                    key: task.id,
-                    task,
-                    lang,
-                    dict,
-                    pendingAction,
-                    cardNotice: taskNotices[task.id] ?? null,
-                    onBind: handleBind,
-                    onUnbind: handleUnbind,
-                  }),
-                ),
+                'fieldset',
+                { className: 'cnws-task-list', disabled: busy },
+                ...cards,
               ),
         orphaned.length > 0
           ? h(

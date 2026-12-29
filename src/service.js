@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import {
   ChinaWorkdayCalendar,
   DEFAULT_TIME,
@@ -5,6 +6,7 @@ import {
   RULE_MODES,
   RULE_MODE_LABELS,
   assertValidTimeZone,
+  localPartsInZone,
   parseDateParts,
   parseTimeHHMM,
   resolveLocalDateTimeMs,
@@ -35,6 +37,38 @@ function normalizeRRuleText(text) {
     .trim();
 }
 
+// Enabled/disabled bindings with the same local rule share the same dates.
+const ruleKey = rule => JSON.stringify([rule.mode, rule.time, rule.timeZone]);
+
+// DSH's catalog builds and sorts the entire task list. A few direct lookups
+// are cheaper when only a small number of tasks are managed by this plugin.
+const CATALOG_MIN_BINDINGS = 4;
+const HOLIDAY_FETCH_LIMIT = 2;
+
+function canCheckFromCatalog(entry) {
+  if (entry.status !== 'active' || entry.kind !== 'rrule' || !entry.rrule || !entry.scheduledAt) return false;
+  if (Object.hasOwn(entry, 'lastDelivery')) return true;
+  // DSH omits lastDelivery on never-delivered tasks. Only accept its full
+  // schedule entry shape here. A projected/partial row still needs view().
+  return typeof entry.id === 'string' && typeof entry.title === 'string' && typeof entry.prompt === 'string'
+    && Array.isArray(entry.involvedSessionIds)
+    && ['session', 'new_once', 'new'].includes(entry.target?.kind);
+}
+
+function panelOccurrence({ date, time, weekday, weekdayZh, annotation, workweek }) {
+  return {
+    date, time, weekday, weekdayZh, annotation,
+    ...(workweek ? { workweek: { start: workweek.start, end: workweek.end } } : {}),
+  };
+}
+
+function copyOccurrence(occurrence) {
+  // Occurrences contain primitive fields and one optional, flat date range.
+  const copy = { ...occurrence };
+  if (occurrence.workweek) copy.workweek = { ...occurrence.workweek };
+  return copy;
+}
+
 /**
  * Host-side coordinator for Chinese statutory workday scheduling.
  * Shared single source of truth for the Web UI HTTP API and the Agent tool.
@@ -56,11 +90,15 @@ export class CnWorkdayScheduleService {
 
     /** @type {Promise<void>} */
     this.queue = Promise.resolve();
+    this.queuedAutoSync = null;
     /** @type {Set<number>} */
     this.attemptedAutoFetchYears = new Set();
+    this.pendingHolidayYears = new Map();
+    this.holidayWaiters = [];
     /** @type {Map<string, object>} */
     this.lastSyncByTask = new Map();
     this.lastGlobalSyncAt = null;
+    this.instanceId = randomUUID();
   }
 
   serialize(fn) {
@@ -84,27 +122,44 @@ export class CnWorkdayScheduleService {
     return out;
   }
 
-  async ensureCalendarFreshFor(years) {
-    if (!this.readAutoFetch()) return [];
-    const results = [];
-    for (const year of years) {
-      if (this.attemptedAutoFetchYears.has(year)) continue;
-      const loaded = this.calendar.loadYear(year);
-      if (!loaded.source.startsWith('fallback:')) continue;
-      this.attemptedAutoFetchYears.add(year);
-      const res = await this.calendar.fetchYear(year);
-      results.push(res);
-      if (!res.ok) {
-        this.logger.warn(`cn-workday-schedule: auto-fetch holidays for ${year} failed: ${res.error}`);
-      }
-    }
-    return results;
+  fetchHolidayYear(year, automatic = false) {
+    const pending = this.pendingHolidayYears.get(year);
+    if (pending) return pending;
+    // Register queued years too, so an overlapping refresh always joins
+    // the original request. Release one slot per completed download.
+    const ready = this.pendingHolidayYears.size < HOLIDAY_FETCH_LIMIT
+      ? Promise.resolve() : new Promise(resolve => this.holidayWaiters.push(resolve));
+    const request = ready.then(() => this.calendar.fetchYear(year))
+      .catch(error => ({ year, ok: false, error: String(error?.message ?? error) }))
+      .then(result => {
+        if (automatic && !result.ok) {
+          this.logger.warn(`cn-workday-schedule: auto-fetch holidays for ${year} failed: ${result.error}`);
+        }
+        return result;
+      })
+      .finally(() => {
+        this.pendingHolidayYears.delete(year);
+        this.holidayWaiters.shift()?.();
+      });
+    this.pendingHolidayYears.set(year, request);
+    return request;
   }
 
-  async getStatus({ date = null } = {}) {
-    const nowMs = this.now();
-    const summary = this.calendar.getWorkweekSummary(date, nowMs, DEFAULT_TIME_ZONE);
-    const rules = this.getRulesMap();
+  checkHolidayYear(year, checkedYears, autoFetch) {
+    // Disabling auto-fetch stops new requests. An existing one may still
+    // replace the calendar, so a dependent write must join it.
+    if (!autoFetch || checkedYears.has(year)) return this.pendingHolidayYears.get(year);
+    checkedYears.add(year);
+    if (this.attemptedAutoFetchYears.has(year)) return this.pendingHolidayYears.get(year);
+    if (!this.calendar.loadYear(year).source.startsWith('fallback:')) return;
+    this.attemptedAutoFetchYears.add(year);
+    return this.fetchHolidayYear(year, true);
+  }
+
+  async getStatus({ date = null, panel = false, waitForCalendar = false } = {}) {
+    if (panel && waitForCalendar && this.pendingHolidayYears.size) {
+      await Promise.all(this.pendingHolidayYears.values());
+    }
     const schedule = this.getSchedule();
 
     let catalog = [];
@@ -118,36 +173,67 @@ export class CnWorkdayScheduleService {
       }
     }
 
-    const catalogById = new Map(catalog.map(entry => [String(entry.id), entry]));
+    // Take one time/calendar snapshot after the asynchronous catalog read.
+    const nowMs = this.now();
+    const summary = this.calendar.getWorkweekSummary(date, nowMs, DEFAULT_TIME_ZONE);
+    const rules = this.getRulesMap();
+    const catalogIds = new Set();
+    // All previews here share the same anchor and calendar snapshot. Never
+    // reuse them across requests, since a trigger or holiday update can intervene.
+    const previews = new Map();
+    const panelPreviews = [];
     const tasks = catalog.map(entry => {
       const id = String(entry.id);
+      catalogIds.add(id);
       const rule = rules[id] ?? null;
       let upcoming = [];
+      let previewIndex = null;
       if (rule) {
-        try {
-          upcoming = this.calendar.previewOccurrences(rule, nowMs, 5);
-        } catch {
-          upcoming = [];
+        const key = ruleKey(rule);
+        if (previews.has(key)) {
+          if (panel) previewIndex = previews.get(key);
+          else upcoming = previews.get(key).map(copyOccurrence);
+        } else {
+          try {
+            upcoming = this.calendar.previewOccurrences(rule, nowMs, 5);
+          } catch {
+            upcoming = [];
+          }
+          if (panel) {
+            previewIndex = panelPreviews.length;
+            panelPreviews.push(upcoming.map(panelOccurrence));
+          }
+          previews.set(key, panel ? previewIndex : upcoming);
         }
       }
-      return {
+      const lastSync = this.lastSyncByTask.get(id);
+      const task = {
         id,
         title: entry.title,
         status: entry.status,
-        kind: entry.kind,
         scheduledAt: entry.scheduledAt,
+        binding: rule,
+      };
+      if (panel) {
+        return {
+          ...task, previewIndex,
+          lastSync: lastSync ? { action: lastSync.action, error: lastSync.error, reason: lastSync.reason } : null,
+        };
+      }
+      return {
+        ...task,
+        kind: entry.kind,
         rrule: entry.kind === 'rrule' ? entry.rrule : null,
         updatedAt: entry.updatedAt ?? null,
         lastDelivery: entry.lastDelivery ?? null,
         targetKind: entry.target?.kind ?? null,
-        binding: rule,
         upcoming,
-        lastSync: this.lastSyncByTask.get(id) ?? null,
+        lastSync: lastSync ?? null,
       };
     });
 
     const orphanedBindings = Object.entries(rules)
-      .filter(([id]) => !catalogById.has(id))
+      .filter(([id]) => !catalogIds.has(id))
       .map(([taskId, rule]) => ({ taskId, rule }));
 
     return {
@@ -157,12 +243,17 @@ export class CnWorkdayScheduleService {
       modes: RULE_MODES.map(id => ({ id, label: RULE_MODE_LABELS[id] })),
       summary,
       tasks,
+      ...(panel ? {
+        previews: panelPreviews,
+        ...(this.pendingHolidayYears.size ? { calendarPending: true } : {}),
+        previewVersion: `${this.instanceId}:${this.calendar.revision}:${Math.floor(nowMs / 60000)}`,
+      } : {}),
       orphanedBindings,
       lastGlobalSyncAt: this.lastGlobalSyncAt,
     };
   }
 
-  preview({ mode = 'workweek_last_day', time = DEFAULT_TIME, timeZone = DEFAULT_TIME_ZONE, date = null, count = 6 } = {}) {
+  preview({ mode = 'workweek_last_day', time = DEFAULT_TIME, timeZone = DEFAULT_TIME_ZONE, date = null, count = 6, panel = false } = {}) {
     const rule = normalizeRule({ mode, time, timeZone, enabled: true });
     let fromMs = this.now();
     if (date) {
@@ -171,6 +262,7 @@ export class CnWorkdayScheduleService {
       fromMs = resolveLocalDateTimeMs(date, '00:00', rule.timeZone) - 1000;
     }
     const occurrences = this.calendar.previewOccurrences(rule, fromMs, count);
+    if (panel) return { ok: true, occurrences: occurrences.map(panelOccurrence) };
     const summary = this.calendar.getWorkweekSummary(date, this.now(), rule.timeZone);
     return {
       ok: true,
@@ -244,19 +336,15 @@ export class CnWorkdayScheduleService {
 
   async refreshHolidays(years = []) {
     return this.serialize(async () => {
-      const nowYear = parseDateParts(
-        this.calendar.getWorkweekSummary(null, this.now(), DEFAULT_TIME_ZONE).today,
-      ).year;
+      const nowYear = localPartsInZone(this.now(), DEFAULT_TIME_ZONE).year;
       const targetYears = Array.isArray(years) && years.length > 0
         ? [...new Set(years.map(Number).filter(y => Number.isInteger(y) && y >= 2000 && y <= 2100))]
         : [nowYear, nowYear + 1];
 
-      const results = [];
-      for (const year of targetYears) {
-        this.attemptedAutoFetchYears.delete(year);
-        results.push(await this.calendar.fetchYear(year));
-      }
-      const sync = await this.reconcileAllUnlocked('holiday_refresh');
+      for (const year of targetYears) this.attemptedAutoFetchYears.delete(year);
+      const results = await Promise.all(targetYears.map(year => this.fetchHolidayYear(year)));
+      // Even a failed manual fetch has already tried both providers this pass.
+      const sync = await this.reconcileAllUnlocked('holiday_refresh', new Set(targetYears));
       return { ok: true, results, sync };
     });
   }
@@ -265,19 +353,49 @@ export class CnWorkdayScheduleService {
     return this.serialize(() => this.reconcileAllUnlocked(reason));
   }
 
-  async reconcileAllUnlocked(reason = 'auto') {
+  // Coalesce notifications only while waiting for the serialized writer. A
+  // change during a running pass still needs one follow-up pass.
+  requestAutoSync(reason) {
+    if (!this.queuedAutoSync) {
+      this.queuedAutoSync = this.serialize(() => {
+        this.queuedAutoSync = null;
+        return this.reconcileAllUnlocked(reason);
+      });
+    }
+    return this.queuedAutoSync;
+  }
+
+  async reconcileAllUnlocked(reason = 'auto', checkedYears = new Set()) {
     const rules = this.getRulesMap();
     const taskIds = Object.keys(rules);
+    const pass = { checkedYears, yearsByZone: new Map(), nextByRule: new Map(), candidates: new Map(), allowPrefetch: true };
+    // Use one catalog read to confirm already-aligned tasks. A partial row,
+    // paused task or potential edit always goes through the authoritative view.
+    const schedule = taskIds.filter(id => rules[id].enabled).length >= CATALOG_MIN_BINDINGS ? this.getSchedule() : null;
+    if (typeof schedule?.catalog === 'function') {
+      try {
+        for (const entry of await schedule.catalog()) {
+          const id = String(entry.id);
+          if (rules[id]?.enabled && canCheckFromCatalog(entry)) {
+            pass.candidates.set(id, entry);
+          }
+        }
+      } catch {
+        pass.candidates.clear(); // Older hosts may only support view().
+      }
+    }
     const items = [];
     for (const taskId of taskIds) {
-      const res = await this.reconcileTaskUnlocked(taskId, rules[taskId], { forceAlign: false });
+      const res = await this.reconcileTaskUnlocked(taskId, rules[taskId], pass);
       items.push(res);
     }
     this.lastGlobalSyncAt = new Date(this.now()).toISOString();
     return { ok: true, reason, syncedAt: this.lastGlobalSyncAt, items };
   }
 
-  async reconcileTaskUnlocked(taskId, rule, { forceAlign = false } = {}) {
+  async reconcileTaskUnlocked(taskId, rule, {
+    forceAlign = false, checkedYears = new Set(), yearsByZone, nextByRule, candidates, allowPrefetch = false,
+  } = {}) {
     const schedule = this.getSchedule();
     if (!schedule || typeof schedule.view !== 'function' || typeof schedule.edit !== 'function') {
       const res = { taskId, action: 'error', error: 'Schedule service unavailable' };
@@ -291,28 +409,51 @@ export class CnWorkdayScheduleService {
       return res;
     }
 
-    const nowMs = this.now();
-    const baseYear = parseDateParts(
-      this.calendar.getWorkweekSummary(null, nowMs, rule.timeZone).today,
-    ).year;
-    await this.ensureCalendarFreshFor([baseYear, baseYear + 1]);
-
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const task = await schedule.view({ id: taskId });
+    const key = ruleKey(rule);
+    let candidate = candidates?.get(taskId);
+    let retried = false;
+    const recheckAfterFetch = () => {
+      // The user may have paused a task or a trigger may have fired.
+      candidate = null;
+      candidates?.clear();
+      nextByRule?.clear();
+    };
+    while (true) {
+      const task = candidate ?? await schedule.view({ id: taskId });
       if (!task || 'code' in task) {
         const res = { taskId, action: 'missing', reason: 'Task not found in DSH schedule' };
         this.lastSyncByTask.set(taskId, { ...res, at: new Date(this.now()).toISOString() });
         return res;
       }
 
-      // Respect manual pause unless the user explicitly binds/re-enables this rule right now.
+      // A disabled, missing or manually paused task needs no holiday download.
       if (task.status === 'paused' && !forceAlign) {
         const res = { taskId, action: 'skipped', reason: 'Task is paused' };
         this.lastSyncByTask.set(taskId, { ...res, at: new Date(this.now()).toISOString() });
         return res;
       }
 
-      let anchorMs = nowMs;
+      let year, nextYearFetch;
+      const autoFetch = this.readAutoFetch();
+      if (autoFetch || this.pendingHolidayYears.size) {
+        // Only the year lookup shares an ICU conversion within a second.
+        // The actual trigger comparison below always uses precise milliseconds.
+        const nowMs = this.now();
+        const second = Math.floor(nowMs / 1000);
+        const known = yearsByZone?.get(rule.timeZone);
+        year = known?.second === second ? known.year : localPartsInZone(nowMs, rule.timeZone).year;
+        if (known?.second !== second) yearsByZone?.set(rule.timeZone, { second, year });
+        const currentFetch = this.checkHolidayYear(year, checkedYears, autoFetch);
+        nextYearFetch = this.checkHolidayYear(year + 1, checkedYears, autoFetch);
+        if (currentFetch) {
+          await Promise.all([currentFetch, nextYearFetch]);
+          recheckAfterFetch();
+          continue;
+        }
+      }
+
+      // Re-read the clock after every await, including a conflict retry.
+      let anchorMs = this.now();
       if (task.lastDelivery?.scheduledAt) {
         const deliveredScheduledMs = Date.parse(task.lastDelivery.scheduledAt);
         if (Number.isFinite(deliveredScheduledMs)) {
@@ -320,13 +461,38 @@ export class CnWorkdayScheduleService {
         }
       }
 
-      const next = this.calendar.nextOccurrence(rule, anchorMs);
+      const cached = nextByRule?.get(key);
+      let next;
+      if (cached && cached.revision === this.calendar.revision
+        && cached.anchorMs <= anchorMs && anchorMs < cached.next.epochMs) {
+        next = cached.next;
+      } else {
+        next = this.calendar.nextOccurrence(rule, anchorMs);
+        nextByRule?.set(key, { anchorMs, next, revision: this.calendar.revision });
+      }
       const alreadyAligned = (
         task.status === 'active'
         && task.kind === 'rrule'
-        && normalizeRRuleText(task.rrule) === normalizeRRuleText(next.rrule)
+        && (task.rrule === next.rrule || normalizeRRuleText(task.rrule) === normalizeRRuleText(next.rrule))
       );
 
+      const confirmed = alreadyAligned && (task.scheduledAt === next.isoUtc || Date.parse(task.scheduledAt) === next.epochMs);
+      // Inside the early-delivery guard, confirm an omitted delivery field
+      // against the live task even if the catalog otherwise looks complete.
+      if (candidate && (!confirmed
+        || (next.epochMs - anchorMs <= 1000 && !Object.hasOwn(candidate, 'lastDelivery')))) {
+        candidate = null;
+        continue;
+      }
+      // A confirmed no-op well inside this year need not hold the writer
+      // queue for next year's data. A workweek can inspect the following
+      // Monday. Always wait for the final week, binding previews and writes.
+      if (nextYearFetch && (!allowPrefetch || !confirmed
+        || (next.workweek?.end ?? next.date) >= `${year}-12-25`)) {
+        await nextYearFetch;
+        recheckAfterFetch();
+        continue;
+      }
       if (alreadyAligned) {
         const res = {
           taskId,
@@ -351,7 +517,8 @@ export class CnWorkdayScheduleService {
       };
 
       const edited = await schedule.edit(editReq);
-      if (edited && 'code' in edited && edited.code === 'schedule_conflict' && attempt === 0) {
+      if (edited?.code === 'schedule_conflict' && !retried) {
+        retried = true;
         continue;
       }
       if (!edited || 'code' in edited) {
@@ -373,7 +540,7 @@ export class CnWorkdayScheduleService {
         nextTime: next.time,
         rrule: next.rrule,
         annotation: next.annotation,
-        workweek: next.workweek ?? null,
+        workweek: next.workweek ? { ...next.workweek } : null,
       };
       this.logger.info(
         `cn-workday-schedule: ${res.action} task ${taskId} (${task.title}) -> ${next.date} ${next.time} ${next.timeZone}`,
@@ -381,9 +548,5 @@ export class CnWorkdayScheduleService {
       this.lastSyncByTask.set(taskId, { ...res, at: new Date(this.now()).toISOString() });
       return res;
     }
-
-    const fallbackErr = { taskId, action: 'error', error: 'schedule_conflict' };
-    this.lastSyncByTask.set(taskId, { ...fallbackErr, at: new Date(this.now()).toISOString() });
-    return fallbackErr;
   }
 }

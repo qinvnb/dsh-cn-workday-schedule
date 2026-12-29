@@ -24,6 +24,7 @@ This plugin works alongside the native DSH scheduler: **the native scheduler con
 - **Bundled + Auto-Updating Holiday Calendars**:
   - Bundles official **2026 (39 entries)** and **2027 (34 entries)** State Council holiday and makeup-workday data.
   - Automatically (or manually from Settings) fetches uncached years from `holiday-cn` and stores them under `$DSH_HOME/plugins/dsh-cn-workday-schedule/holidays/`. Falls back cleanly to standard Monday–Friday rules when offline or when a future year has not been announced yet.
+  - Aligned tasks earlier in the year can finish syncing while next year's calendar downloads. For year-end workweeks or task edits, the plugin waits for the relevant downloads and checks the task again. Settings shows the available data immediately and refreshes once when the downloads finish.
 - **Settings UI + Shared Agent Tool**:
   - **Web UI**: available in **Settings → Chinese workday schedule** and the plugin configuration view. Shows today's workday/holiday status, current workweek boundaries, calendar readiness, rule binding controls, live 5-occurrence preview (with holiday cutoff / makeup-day badges), stale-binding cleanup, manual sync, and holiday refresh (Chinese & English UI).
   - **Agent tool (`cn_workday_schedule`)**: shares the same Host service methods with 6 actions (`status`, `bind`, `unbind`, `preview`, `sync`, `refresh_holidays`), allowing scheduled workflows (such as weekly reports) to query exact Chinese workweek start/end dates directly.
@@ -74,7 +75,8 @@ Preview this occurrence with `cn_workday_schedule`.
 
 - **Native UI shows "Once"**: bound tasks use a precise one-shot `RRULE:FREQ=DAILY;COUNT=1` that the Host advances immediately after each delivery (zero idle wakeups). View the recurring rule and next 5 dates in **Settings → Chinese workday schedule**.
 - **After unbinding or disabling**: the native task retains its current one-shot `COUNT=1` rule and stops auto-advancing. Edit it in **Automation tasks** if you want a standard recurring schedule.
-- **Storage and security**. DSH's `configEditor` persists bindings as volatile plugin settings. Fetched holiday calendars are cached in `$DSH_HOME/plugins/dsh-cn-workday-schedule/holidays/`. DSH host authentication applies to all Web API requests, and write endpoints also enforce same-origin checks.
+- **Storage**. DSH's `configEditor` persists bindings as volatile plugin settings. Fetched holiday calendars are cached in `$DSH_HOME/plugins/dsh-cn-workday-schedule/holidays/`.
+- **Settings authentication**. On DSH 0.4.0-rc.1, the plugin uses the session authenticated by the Host router. Older hosts continue to authenticate requests through `connection.requestRejection`. Write operations also check the request origin.
 
 ## Testing
 

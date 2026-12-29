@@ -86,7 +86,7 @@ export function apply(ctx, config) {
       if (debounceTimer !== null) clearTimeout(debounceTimer);
       debounceTimer = setTimeout(() => {
         debounceTimer = null;
-        service.syncNow(reason).catch(err => {
+        service.requestAutoSync(reason).catch(err => {
           child.logger?.warn?.(`cn-workday-schedule: sync(${reason}) failed: ${String(err)}`);
         });
       }, DEBOUNCE_SYNC_MS);
@@ -97,7 +97,7 @@ export function apply(ctx, config) {
     });
 
     const interval = setInterval(() => {
-      service.syncNow('periodic').catch(err => {
+      service.requestAutoSync('periodic').catch(err => {
         child.logger?.warn?.(`cn-workday-schedule: periodic sync failed: ${String(err)}`);
       });
     }, PERIODIC_RECONCILE_MS);
@@ -120,6 +120,7 @@ export function apply(ctx, config) {
     child.effect(() => server.register({
       kind: 'prefix',
       path: ROUTE_PREFIX,
+      auth: 'required',
       handler,
     }));
   });

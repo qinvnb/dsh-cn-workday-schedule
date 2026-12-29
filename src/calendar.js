@@ -35,8 +35,7 @@ export function defaultHolidayCacheDir() {
   return path.join(dshHome, 'plugins', 'dsh-cn-workday-schedule', 'holidays');
 }
 
-/** Parse YYYY-MM-DD into numeric parts, throwing on invalid calendar date. */
-export function parseDateParts(dateStr) {
+function parseCalendarDate(dateStr) {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateStr ?? '').trim());
   if (!m) throw new Error(`Invalid ISO date: ${dateStr}`);
   const year = Number(m[1]);
@@ -50,7 +49,13 @@ export function parseDateParts(dateStr) {
   ) {
     throw new Error(`Invalid calendar date: ${dateStr}`);
   }
-  return { year, month, day };
+  return check;
+}
+
+/** Parse YYYY-MM-DD into numeric parts, throwing on invalid calendar date. */
+export function parseDateParts(dateStr) {
+  const dt = parseCalendarDate(dateStr);
+  return { year: dt.getUTCFullYear(), month: dt.getUTCMonth() + 1, day: dt.getUTCDate() };
 }
 
 export function formatDateParts(year, month, day) {
@@ -65,8 +70,7 @@ export function addDays(dateStr, deltaDays) {
 
 /** Monday = 0 ... Sunday = 6 (matches Python datetime.date.weekday()). */
 export function weekdayIndex(dateStr) {
-  const { year, month, day } = parseDateParts(dateStr);
-  const dow = new Date(Date.UTC(year, month - 1, day, 12, 0, 0)).getUTCDay(); // 0=Sun..6=Sat
+  const dow = parseCalendarDate(dateStr).getUTCDay();
   return (dow + 6) % 7;
 }
 
@@ -89,16 +93,17 @@ export function parseTimeHHMM(timeStr) {
   };
 }
 
-export function assertValidTimeZone(timeZone) {
-  const tz = String(timeZone ?? '').trim();
-  if (!tz) throw new Error('timeZone must be a non-empty IANA time zone.');
-  // Throws RangeError if invalid.
-  new Intl.DateTimeFormat('en-US', { timeZone: tz }).format(0);
-  return tz;
+// Reuse ICU formatters, never a fixed offset: DST depends on the instant.
+const zoneFormatters = new Map();
+function remember(cache, key, value, limit) {
+  if (cache.size >= limit) cache.delete(cache.keys().next().value);
+  cache.set(key, value);
+  return value;
 }
 
-/** Extract local calendar & wall-clock components for epochMs in the given IANA timezone. */
-export function localPartsInZone(epochMs, timeZone = DEFAULT_TIME_ZONE) {
+function formatterForZone(timeZone) {
+  const cached = zoneFormatters.get(timeZone);
+  if (cached) return cached;
   const fmt = new Intl.DateTimeFormat('en-US', {
     timeZone,
     year: 'numeric',
@@ -109,7 +114,19 @@ export function localPartsInZone(epochMs, timeZone = DEFAULT_TIME_ZONE) {
     second: '2-digit',
     hourCycle: 'h23',
   });
-  const parts = fmt.formatToParts(epochMs);
+  return remember(zoneFormatters, timeZone, fmt, 32);
+}
+
+export function assertValidTimeZone(timeZone) {
+  const tz = String(timeZone ?? '').trim();
+  if (!tz) throw new Error('timeZone must be a non-empty IANA time zone.');
+  formatterForZone(tz); // Throws RangeError for invalid zones.
+  return tz;
+}
+
+/** Extract local calendar & wall-clock components for epochMs in the given IANA timezone. */
+export function localPartsInZone(epochMs, timeZone = DEFAULT_TIME_ZONE) {
+  const parts = formatterForZone(timeZone).formatToParts(epochMs);
   const get = type => Number(parts.find(p => p.type === type)?.value ?? 0);
   const year = get('year');
   const month = get('month');
@@ -196,10 +213,17 @@ export class ChinaWorkdayCalendar {
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch?.bind(globalThis);
     /** @type {Map<number, { overrides: Map<string, {isOffDay: boolean, name: string}>, source: string, papers: string[] }>} */
     this.yearCache = new Map();
+    // Calendar matches and exact local instants have different invalidation rules.
+    this.revision = 0;
+    this.matchCache = new Map();
+    this.instantCache = new Map();
   }
 
   clearMemoryCache() {
     this.yearCache.clear();
+    this.matchCache.clear();
+    this.instantCache.clear();
+    this.revision++;
   }
 
   loadYear(year) {
@@ -274,8 +298,11 @@ export class ChinaWorkdayCalendar {
           'utf8',
         );
         renameSync(tmp, target);
-        this.yearCache.delete(y);
-        const loaded = this.loadYear(y);
+        const loaded = { overrides: parsed.overrides, papers: parsed.papers, source: `cache:cn_holidays_${y}.json` };
+        this.yearCache.set(y, loaded);
+        // A week can straddle New Year, so invalidate both sides of the boundary.
+        this.matchCache.clear();
+        this.revision++;
         return {
           year: y,
           ok: true,
@@ -293,10 +320,10 @@ export class ChinaWorkdayCalendar {
   }
 
   getDayInfo(dateStr) {
-    const { year } = parseDateParts(dateStr);
-    const { overrides, source } = this.loadYear(year);
+    const dt = parseCalendarDate(dateStr);
+    const { overrides, source } = this.loadYear(dt.getUTCFullYear());
     const override = overrides.get(dateStr);
-    const wd = weekdayIndex(dateStr);
+    const wd = (dt.getUTCDay() + 6) % 7;
     const isWeekend = wd >= 5;
     const workday = override ? !override.isOffDay : !isWeekend;
     let kind = 'normal_workday';
@@ -320,7 +347,10 @@ export class ChinaWorkdayCalendar {
   }
 
   isWorkday(dateStr) {
-    return this.getDayInfo(dateStr).isWorkday;
+    const dt = parseCalendarDate(dateStr);
+    const override = this.loadYear(dt.getUTCFullYear()).overrides.get(dateStr);
+    const day = dt.getUTCDay();
+    return override ? !override.isOffDay : day !== 0 && day !== 6;
   }
 
   /** True for a Sunday makeup workday that flows directly into Monday (start of next workweek). */
@@ -420,49 +450,71 @@ export class ChinaWorkdayCalendar {
     }
   }
 
-  /**
-   * Find the earliest occurrence matching (mode, time, timeZone) strictly after afterMs.
-   * Returns { date, time, timeZone, epochMs, isoUtc, rrule, dayInfo, workweek? }.
-   */
+  // Several rules may start on the same day with different times. Cache the
+  // next matching calendar date, not a decision about whether its time has passed.
+  #matchFrom(mode, start) {
+    const key = `${mode}:${start}`;
+    const cached = this.matchCache.get(key);
+    if (cached) return cached;
+    let date = start;
+    for (let skipped = 0; skipped < 400; skipped++, date = addDays(date, 1)) {
+      if (!this.matchesMode(date, mode)) continue;
+      const day = this.getDayInfo(date);
+      const tomorrow = mode === 'workweek_last_day' ? this.getDayInfo(addDays(date, 1)) : null;
+      const match = {
+        date,
+        weekday: day.weekday,
+        weekdayZh: day.weekdayZh,
+        isMakeupWorkday: day.isMakeupWorkday,
+        annotation: day.isMakeupWorkday
+          ? `${day.holidayName || '调休'}补班`
+          : tomorrow?.isHolidayOff ? `${tomorrow.holidayName}放假前最后工作日` : '',
+      };
+      if (mode === 'workweek_last_day' || mode === 'workweek_first_day') {
+        const end = mode === 'workweek_last_day' ? date : this.nextOrSameWorkweekLastDay(date);
+        match.workweek = this.getWorkweekRange(end);
+      }
+      // The next preview cursor typically lands back on this exact day.
+      if (skipped) remember(this.matchCache, `${mode}:${date}`, { skipped: 0, match }, 2048);
+      return remember(this.matchCache, key, { skipped, match }, 2048);
+    }
+    return null;
+  }
+
+  #instant(date, time, timeZone) {
+    // A UTC offset cannot be reused across DST transitions. Key the exact
+    // calendar date and wall-clock time, including the IANA zone.
+    const key = `${date}T${time}@${timeZone}`;
+    const cached = this.instantCache.get(key);
+    if (cached) return cached;
+    const epochMs = resolveLocalDateTimeMs(date, time, timeZone);
+    return remember(this.instantCache, key, {
+      epochMs,
+      isoUtc: new Date(epochMs).toISOString(),
+      rrule: formatOneShotRRule(date, time, timeZone),
+    }, 1024);
+  }
+
+  /** Find the earliest matching local trigger strictly after afterMs. */
   nextOccurrence(rule, afterMs = Date.now()) {
     const mode = rule?.mode ?? 'workweek_last_day';
     if (!RULE_MODES.includes(mode)) throw new Error(`Unsupported rule mode: ${mode}`);
     const { normalized: time } = parseTimeHHMM(rule?.time ?? DEFAULT_TIME);
     const timeZone = assertValidTimeZone(rule?.timeZone ?? DEFAULT_TIME_ZONE);
-
-    const anchorLocal = localPartsInZone(afterMs, timeZone);
-    let cur = anchorLocal.date;
-    for (let i = 0; i < 400; i++) {
-      if (this.matchesMode(cur, mode)) {
-        const epochMs = resolveLocalDateTimeMs(cur, time, timeZone);
-        if (epochMs > afterMs) {
-          const dayInfo = this.getDayInfo(cur);
-          const nextDayInfo = this.getDayInfo(addDays(cur, 1));
-          const annotation = dayInfo.isMakeupWorkday
-            ? `${dayInfo.holidayName || '调休'}补班`
-            : (mode === 'workweek_last_day' && nextDayInfo.isHolidayOff
-                ? `${nextDayInfo.holidayName}放假前最后工作日`
-                : '');
-          const result = {
-            date: cur,
-            time,
-            timeZone,
-            epochMs,
-            isoUtc: new Date(epochMs).toISOString(),
-            rrule: formatOneShotRRule(cur, time, timeZone),
-            weekday: dayInfo.weekday,
-            weekdayZh: dayInfo.weekdayZh,
-            isMakeupWorkday: dayInfo.isMakeupWorkday,
-            annotation,
-          };
-          if (mode === 'workweek_last_day' || mode === 'workweek_first_day') {
-            const end = mode === 'workweek_last_day' ? cur : this.nextOrSameWorkweekLastDay(cur);
-            result.workweek = this.getWorkweekRange(end);
-          }
-          return result;
-        }
+    let start = localPartsInZone(afterMs, timeZone).date;
+    let remaining = 400;
+    while (remaining > 0) {
+      const candidate = this.#matchFrom(mode, start);
+      if (!candidate || candidate.skipped >= remaining) break;
+      const { match, skipped } = candidate;
+      const instant = this.#instant(match.date, time, timeZone);
+      if (instant.epochMs > afterMs) {
+        const result = { ...match, time, timeZone, ...instant };
+        if (match.workweek) result.workweek = { ...match.workweek };
+        return result;
       }
-      cur = addDays(cur, 1);
+      remaining -= skipped + 1;
+      start = addDays(match.date, 1);
     }
     throw new Error(`Could not find next occurrence for mode=${mode} after ${new Date(afterMs).toISOString()}`);
   }

@@ -17,16 +17,16 @@ export function isSameOriginMutation(req) {
     return false;
   }
   const origin = req?.headers?.origin;
+  if (!origin || origin === 'dsh-app://app') return true;
   const host = req?.headers?.host;
-  if (origin && host) {
-    try {
-      const originHost = new URL(String(origin)).host.toLowerCase();
-      if (originHost !== String(host).toLowerCase()) return false;
-    } catch {
-      return false;
-    }
+  if (!host) return false;
+  try {
+    const parsed = new URL(String(origin));
+    return (parsed.protocol === 'http:' || parsed.protocol === 'https:')
+      && parsed.host.toLowerCase() === String(host).toLowerCase();
+  } catch {
+    return false;
   }
-  return true;
 }
 
 function readJsonBody(req) {
@@ -57,22 +57,24 @@ function readJsonBody(req) {
   });
 }
 
-function hostRejection(getConnection, req) {
+function hostRejection(getConnection, req, peer) {
   try {
+    // DSH 0.4 authenticates required routes before dispatch. Older hosts pass only req and res.
+    if (peer !== undefined) return peer?.signal?.aborted === false ? undefined : 401;
     const connection = getConnection?.();
     if (typeof connection?.requestRejection !== 'function') return 503;
     const rejection = connection.requestRejection(req);
     if (rejection === undefined) return;
     if (Number.isInteger(rejection) && rejection >= 400 && rejection <= 599) return rejection;
   } catch {
-    // The connection service must authorize every request.
+    // Authentication failures must not reach the scheduler.
   }
   return 503;
 }
 
 export function createHostHandler(service, getConnection) {
-  return async (req, res) => {
-    const rejection = hostRejection(getConnection, req);
+  return async (req, res, peer) => {
+    const rejection = hostRejection(getConnection, req, peer);
     if (rejection !== undefined) {
       const error = rejection === 503
         ? 'DSH host authentication is unavailable.'
@@ -90,7 +92,11 @@ export function createHostHandler(service, getConnection) {
     try {
       if (method === 'GET' && subPath === '/status') {
         const date = url.searchParams.get('date') || null;
-        sendJson(res, 200, await service.getStatus({ date }));
+        sendJson(res, 200, await service.getStatus({
+          date,
+          panel: url.searchParams.get('view') === 'panel',
+          waitForCalendar: url.searchParams.get('waitForCalendar') === '1',
+        }));
         return;
       }
 
@@ -100,7 +106,7 @@ export function createHostHandler(service, getConnection) {
         const timeZone = url.searchParams.get('timeZone') || DEFAULT_TIME_ZONE;
         const date = url.searchParams.get('date') || null;
         const count = Number(url.searchParams.get('count') || 6);
-        sendJson(res, 200, service.preview({ mode, time, timeZone, date, count }));
+        sendJson(res, 200, service.preview({ mode, time, timeZone, date, count, panel: url.searchParams.get('view') === 'panel' }));
         return;
       }
 

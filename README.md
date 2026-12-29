@@ -24,6 +24,7 @@ DSH 原生自动化任务支持标准 Cron 与 RFC 5545 `RRULE`，但无法直�
 - **内置 + 自动更新国务院节假日数据**：
   - 内置 **2026 年（39 条）** 与 **2027 年（34 条）** 官方节假日与调休安排。
   - 进入未缓存年份时可自动（或在设置页手动）从 `holiday-cn` 拉取对应年份 JSON 并缓存至 `$DSH_HOME/plugins/dsh-cn-workday-schedule/holidays/`；离线或尚未公布时自动回退至标准周一至周五规则。
+  - 已对齐的年内任务可以在后台下载下一年日历时完成对账。涉及年末工作周或需要改写任务时，插件会等待相关下载结束，再核对任务状态。设置页先显示现有数据，下载结束后自动更新一次。
 - **可视化设置页 + 同源 Agent 工具**：
   - **Web UI 入口**：**设置 → 中国工作日定时** 以及 **插件管理 → 中国法定工作日定时增强**，支持查看今日节假日/工作周状态、绑定/编辑/解绑原生自动化任务、实时预览接下来 5 次精确触发日期（带节假日前最后工作日与调休补班标注）、清理失效绑定、立即同步对账与刷新节假日表（中英文双语自适应）。
   - **Agent 工具 `cn_workday_schedule`**：与 Web UI 共用同一套 Host 服务逻辑，支持 `status`、`bind`、`unbind`、`preview`、`sync`、`refresh_holidays` 六个操作，方便周报等自动化任务直接查询当前中国法定工作周起止日期。
@@ -74,7 +75,8 @@ dsh plugin --profile web add github:qinvnb/dsh-cn-workday-schedule
 
 - **原生页面显示「仅一次」属正常现象**：插件通过将托管任务设为单次精确 `RRULE:FREQ=DAILY;COUNT=1` 并在每次投递后自动接力推进来实现中国法定周期，平时零唤醒；真正的循环托管状态可在 **设置 → 中国工作日定时** 查看。
 - **解除托管或停用插件后**：原生任务会保留当前的一次性 `COUNT=1` 触发规则且不再自动推进；如需改回常规固定循环，可在 **自动化任务** 中直接修改。
-- **配置与数据存储**：任务绑定规则通过 DSH 原生 `configEditor` 保存为插件 volatile 配置；联网拉取的年份日历保存在 `$DSH_HOME/plugins/dsh-cn-workday-schedule/holidays/`。所有 Web API 请求均由 DSH 宿主进行认证，写操作额外校验同源。
+- **配置与数据存储**。DSH 原生 `configEditor` 将任务绑定规则保存为插件 volatile 配置。联网拉取的年份日历保存在 `$DSH_HOME/plugins/dsh-cn-workday-schedule/holidays/`。
+- **设置页认证**。在 DSH 0.4.0-rc.1 中，插件使用宿主路由已验证的会话。旧版宿主仍通过 `connection.requestRejection` 认证。写操作还会检查请求来源。
 
 ## 测试
 

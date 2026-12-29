@@ -5,7 +5,9 @@ import path from 'node:path';
 import { test } from 'node:test';
 import {
   ChinaWorkdayCalendar,
+  assertValidTimeZone,
   formatOneShotRRule,
+  localPartsInZone,
   resolveLocalDateTimeMs,
 } from '../src/calendar.js';
 
@@ -118,6 +120,62 @@ test('all 4 scheduling modes compute exact occurrences and handle before/after t
   } finally {
     cleanup();
   }
+});
+
+test('formatter reuse preserves DST changes, fractional offsets and invalid-zone errors', () => {
+  const local = date => localPartsInZone(Date.parse(date), 'America/New_York').time;
+  assert.equal(local('2026-03-08T06:59:00Z'), '01:59');
+  assert.equal(local('2026-03-08T07:00:00Z'), '03:00');
+  assert.equal(local('2026-11-01T06:00:00Z'), '01:00');
+  assert.equal(localPartsInZone(Date.parse('2026-11-01T00:00:00Z'), 'Asia/Kathmandu').time, '05:45');
+  assert.equal(assertValidTimeZone(' Asia/Shanghai '), 'Asia/Shanghai');
+  assert.throws(() => assertValidTimeZone('not/a/zone'), RangeError);
+  assert.throws(() => assertValidTimeZone(' '), /non-empty/);
+});
+
+test('a new holiday table invalidates cached workweek matches in the preceding year', async t => {
+  const cacheDir = mkdtempSync(path.join(tmpdir(), 'cnws-refresh-'));
+  t.after(() => rmSync(cacheDir, { recursive: true, force: true }));
+  const cal = new ChinaWorkdayCalendar({
+    cacheDir, bundledDir: cacheDir,
+    fetchImpl: async () => ({
+      ok: true, json: async () => ({ year: 2027, days: [{ date: '2027-01-01', isOffDay: true, name: '元旦' }] }),
+    }),
+  });
+  const anchor = resolveLocalDateTimeMs('2026-12-31', '08:00');
+  const next = () => cal.nextOccurrence({ mode: 'workweek_last_day' }, anchor).date;
+  assert.equal(next(), '2027-01-01');
+  assert.equal((await cal.fetchYear(2027)).ok, true);
+  assert.equal(next(), '2026-12-31');
+  rmSync(path.join(cacheDir, 'cn_holidays_2027.json'));
+  cal.clearMemoryCache();
+  assert.equal(next(), '2027-01-01');
+});
+
+test('cached dates keep strict trigger boundaries, zone-specific instants and independent results', t => {
+  const { cal, cleanup } = makeCalendar();
+  t.after(cleanup);
+  const sh = { mode: 'workweek_last_day', time: '19:00', timeZone: 'Asia/Shanghai' };
+  const before = Date.parse('2026-12-31T10:59:59.999Z');
+  const first = cal.nextOccurrence(sh, before);
+  assert.equal(first.epochMs, before + 1);
+  first.workweek.start = 'mutated';
+  first.rrule = '';
+  first.annotation = '';
+  const again = cal.nextOccurrence(sh, before);
+  assert.equal(again.workweek.start, '2026-12-28');
+  assert.match(again.rrule, /20261231T190000/);
+  assert.match(again.annotation, /元旦/);
+  assert.equal(cal.nextOccurrence(sh, before + 1).date, '2027-01-08');
+  assert.equal(cal.nextOccurrence({ ...sh, time: '18:00' }, before).date, '2027-01-08');
+  const ny = { ...sh, timeZone: 'America/New_York' };
+  const spring = cal.previewOccurrences(ny, Date.parse('2026-03-05T00:00:00Z'), 2);
+  assert.deepEqual(spring.map(item => item.isoUtc), ['2026-03-07T00:00:00.000Z', '2026-03-13T23:00:00.000Z']);
+  assert.deepEqual(cal.previewOccurrences(ny, Date.parse('2026-03-05T00:00:00Z'), 2), spring);
+  assert.equal(cal.nextOccurrence({ ...sh, timeZone: 'Asia/Kathmandu' }, before).isoUtc, '2026-12-31T13:15:00.000Z');
+  cal.clearMemoryCache();
+  assert.equal(cal.matchCache.size, 0);
+  assert.equal(cal.instantCache.size, 0);
 });
 
 test('fetchYear persists holiday-cn payload to cacheDir and activates immediately', async () => {
