@@ -2,7 +2,11 @@
 
 [中文](./README.md) | English
 
+[![npm version](https://img.shields.io/npm/v/dsh-cn-workday-schedule)](https://www.npmjs.com/package/dsh-cn-workday-schedule)
+
 A host-side scheduling plugin for DeepSeek Harness (DSH) that automatically advances native Automation tasks across **Chinese statutory holidays and weekend makeup workdays** (State Council holiday calendar). All date calculations and task rescheduling run deterministically on the DSH Host without relying on an LLM to edit schedules.
+
+[Install](#installation) · [Updates and migration](#updates-and-migration) · [Offline installation](#offline-installation) · [Usage](#usage)
 
 ## Why This Plugin
 
@@ -31,17 +35,57 @@ This plugin works alongside the native DSH scheduler: **the native scheduler con
 
 ## Installation
 
-Requires **Node.js >= 22**. Pure ESM with **zero runtime or build dependencies**, installable directly from source.
+Requires **Node.js 22 or later**.
 
-### Option 1: CLI
+### Install from npm (recommended)
+
+In DSH, open **Plugins → Add plugin**, enter [`dsh-cn-workday-schedule`](https://www.npmjs.com/package/dsh-cn-workday-schedule), then install and enable the plugin. Open **Settings → Chinese workday schedule** to bind an existing automation task.
+
+If you prefer the command line, choose the command for your environment.
+
+**Desktop**
+
+Launch the app once to initialize its profile. Use the `dsh` command bundled with Desktop. You can install or repair it from **Manage dsh Command…** in the app menu. Quit the app completely before running the command, then reopen it.
 
 ```sh
-dsh plugin --profile web add github:qinvnb/dsh-cn-workday-schedule
+dsh plugin --profile desktop add dsh-cn-workday-schedule
 ```
 
-### Option 2: DSH Plugin Manager
+**Web**
 
-Open **Settings → Plugins → Add plugin** in DeepSeek Harness and enter `github:qinvnb/dsh-cn-workday-schedule` or a local directory path.
+```sh
+dsh plugin --profile web add dsh-cn-workday-schedule
+```
+
+### Updates and migration
+
+Run the `@latest` command for the profile where you installed the plugin. This updates it to the latest npm release. If you installed a local `.tgz`, the same command switches the plugin to npm without an uninstall. Keep the old file until you verify the new version in DSH’s plugin list.
+
+**Desktop** (quit the app first)
+
+```sh
+dsh plugin --profile desktop add dsh-cn-workday-schedule@latest
+```
+
+**Web**
+
+```sh
+dsh plugin --profile web add dsh-cn-workday-schedule@latest
+```
+
+### Offline installation
+
+Download `dsh-cn-workday-schedule-<version>.tgz` from **Assets** on the [latest GitHub release](https://github.com/qinvnb/dsh-cn-workday-schedule/releases/latest). Save it in a permanent location on the target machine. Enter its absolute path in **Plugins → Add plugin** and keep the file in place after installation.
+
+For Web, you can also use the CLI. Replace the example path with the absolute path to the downloaded file.
+
+```sh
+dsh plugin --profile web add "/absolute/path/to/dsh-cn-workday-schedule-<version>.tgz"
+```
+
+### Install from source
+
+This plugin uses native ESM and needs no build step. Enter `github:qinvnb/dsh-cn-workday-schedule` or a local source directory in **Add plugin**. For Web, you can also run `dsh plugin --profile web add github:qinvnb/dsh-cn-workday-schedule`.
 
 ## Usage
 

@@ -2,7 +2,11 @@
 
 中文 | [English](./README.en.md)
 
+[![npm 版本](https://img.shields.io/npm/v/dsh-cn-workday-schedule)](https://www.npmjs.com/package/dsh-cn-workday-schedule)
+
 为 DeepSeek Harness（DSH）原生自动化任务提供**中国法定节假日与周末调休补班**调度能力的宿主机插件。所有日期计算与触发时间推进均在 DSH Host 侧以确定性代码完成，不依赖大模型在提示词中手动修改定时任务。
+
+[安装](#安装) · [更新与迁移](#更新与迁移) · [离线安装](#离线安装) · [使用说明](#使用说明)
 
 ## 解决什么问题
 
@@ -31,17 +35,57 @@ DSH 原生自动化任务支持标准 Cron 与 RFC 5545 `RRULE`，但无法直�
 
 ## 安装
 
-环境要求：**Node.js >= 22**。本插件为纯 ESM 实现，**零运行时依赖、零构建步骤**，可直接从源码安装。
+需要 **Node.js 22 或更高版本**。
 
-### 方式一：命令行安装
+### 通过 npm 安装（推荐）
+
+在 DSH 的 **插件 → 添加插件** 中输入 [`dsh-cn-workday-schedule`](https://www.npmjs.com/package/dsh-cn-workday-schedule)，安装并启用。打开 **设置 → 中国工作日定时**，即可绑定已有的自动化任务。
+
+如果使用命令行，请按运行环境选择下面的一条命令。
+
+**桌面端**
+
+先启动一次桌面应用以初始化配置。请使用桌面版自带的 `dsh` 命令，可在应用菜单的「管理 dsh 命令…」中安装或修复。执行命令前完全退出应用，完成后重新打开。
 
 ```sh
-dsh plugin --profile web add github:qinvnb/dsh-cn-workday-schedule
+dsh plugin --profile desktop add dsh-cn-workday-schedule
 ```
 
-### 方式二：在 DSH 插件管理器安装
+**Web 端**
 
-在 DeepSeek Harness 中打开 **设置 → 插件 → 添加插件**，填写 `github:qinvnb/dsh-cn-workday-schedule` 或本地目录路径即可安装启用。
+```sh
+dsh plugin --profile web add dsh-cn-workday-schedule
+```
+
+### 更新与迁移
+
+在原来的安装环境中运行对应的 `@latest` 命令，即可更新到 npm 最新版。如果之前通过本地 `.tgz` 安装，这条命令也会将安装来源切换到 npm，无需先卸载。确认 DSH 显示新版本且插件可用前，请保留旧安装包。
+
+**桌面端**（先完全退出应用）
+
+```sh
+dsh plugin --profile desktop add dsh-cn-workday-schedule@latest
+```
+
+**Web 端**
+
+```sh
+dsh plugin --profile web add dsh-cn-workday-schedule@latest
+```
+
+### 离线安装
+
+从 [最新 GitHub Release](https://github.com/qinvnb/dsh-cn-workday-schedule/releases/latest) 的 **Assets** 下载 `dsh-cn-workday-schedule-<version>.tgz`，将文件放到目标机器的固定位置。在 **插件 → 添加插件** 中输入文件的绝对路径，安装后保留该文件。
+
+Web 端也可使用命令行，将示例路径替换为实际文件的绝对路径。
+
+```sh
+dsh plugin --profile web add "/absolute/path/to/dsh-cn-workday-schedule-<version>.tgz"
+```
+
+### 从源码安装
+
+本插件使用原生 ESM，无需构建。可在 **添加插件** 中输入 `github:qinvnb/dsh-cn-workday-schedule` 或本地源码目录。Web 端也可运行 `dsh plugin --profile web add github:qinvnb/dsh-cn-workday-schedule`。
 
 ## 使用说明
 
